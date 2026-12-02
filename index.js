@@ -23,7 +23,7 @@
 
 const MODULE = 'card_updater';
 const LOG = '[CardUpdater]';
-const VERSION = '1.7.1'; // keep in sync with manifest.json
+const VERSION = '1.7.2'; // keep in sync with manifest.json
 const BASE_URL = new URL('.', import.meta.url);
 const CARD_EXT = ['png', 'json', 'charx', 'yaml', 'yml', 'byaf'];
 
@@ -1249,6 +1249,15 @@ function setPath(o, path, value) {
     o[last] = value;
 }
 
+/**
+ * The ids a manifest lists under any of `keys` (cards built from older templates wrote `scripts` /
+ * `regex` instead of `tavern_helper_scripts` / `regex_scripts`), or null when it lists none at all.
+ */
+function idList(m, keys) {
+    const present = keys.filter(k => Array.isArray(m[k]));
+    return present.length ? [...new Set(present.flatMap(k => strList(m[k])))] : null;
+}
+
 /** The `card_updater` manifest of a card's data, normalized, or null. */
 function cardManifest(data) {
     const m = data?.extensions?.card_updater;
@@ -1257,8 +1266,8 @@ function cardManifest(data) {
         raw: m,
         botId: String(m.bot_id ?? '').trim(),
         version: String(m.version ?? '').trim(),
-        scripts: strList(m.tavern_helper_scripts),
-        regex: strList(m.regex_scripts),
+        scripts: idList(m, ['tavern_helper_scripts', 'scripts']),
+        regex: idList(m, ['regex_scripts', 'regex']),
         owned: strList(m.lorebook?.owned_entries),
         forceOff: strList(m.lorebook?.force_disabled),
     };
@@ -1331,16 +1340,27 @@ function isManagedCard(card) {
     return !!cardManifest(d) || flattenTrees(thSettingsOf(d).settings.scripts).length > 0;
 }
 
-/** The new card's own scripts: the ones its manifest lists, or all of them without a manifest. */
+/**
+ * The ones of `all` a manifest list names. Everything when there is no list, or when the list names
+ * none of them (wrong key or stale ids): a card's file holds only its own scripts, never the player's,
+ * so skipping them all would leave the old engine running while the version number says it's new.
+ */
+function ownedOf(all, ids, idOf) {
+    if (!ids) return all;
+    const hit = all.filter(x => ids.includes(String(idOf(x))));
+    return hit.length ? hit : all;
+}
+
+/** The new card's own scripts: the ones its manifest lists, or all of them (see ownedOf). */
 function incomingScripts(data, m) {
     const all = flattenTrees(thSettingsOf(data).settings.scripts);
-    return (m ? all.filter(s => m.scripts.includes(String(s.id))) : all)
+    return ownedOf(all, m?.scripts ?? null, s => s.id)
         .map(s => ({ ...structuredClone(s), type: 'script', id: String(s.id ?? newId()) }));
 }
 
 function incomingRegex(data, m) {
-    const all = Array.isArray(data?.extensions?.regex_scripts) ? data.extensions.regex_scripts : [];
-    return (m ? all.filter(s => m.regex.includes(String(s?.id))) : all).filter(isPlainObject).map(s => structuredClone(s));
+    const all = (Array.isArray(data?.extensions?.regex_scripts) ? data.extensions.regex_scripts : []).filter(isPlainObject);
+    return ownedOf(all, m?.regex ?? null, s => s?.id).map(s => structuredClone(s));
 }
 
 /**
@@ -2371,7 +2391,7 @@ async function reloadWithFreshFiles() {
 // `version` and `open` are the public API (see above); the rest is for tests and debugging.
 // Set when the module loads (before init), so other extensions can find it as early as possible.
 globalThis.CardUpdater = { version: VERSION, open, VERSION, checkForNewVersion, reloadWithFreshFiles, readPngCard, writePngCard, cardInfo, jsonKind, loreDiff, mergeRegex, cardRegexAfter, onFilesPicked,
-    cardManifest, compareVersions, isManagedCard, thSettingsOf, thHoldsCharacter, mergeScriptTrees, mergeCardRegex, mergeWorldEntries, staleCardEntries,
+    cardManifest, incomingScripts, incomingRegex, compareVersions, isManagedCard, thSettingsOf, thHoldsCharacter, mergeScriptTrees, mergeCardRegex, mergeWorldEntries, staleCardEntries,
     loreBaseName, versionFromFileName, versionedLoreName, waitForPick, cardTagNames, planTagSync, applyTagSync, undoTagSync };
 
 if (typeof jQuery === 'function') jQuery(init); else init();
